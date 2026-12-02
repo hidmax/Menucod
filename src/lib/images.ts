@@ -1,6 +1,9 @@
 import sharp, { type Metadata } from "sharp";
 
-export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 МБ
+import { MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, MAX_UPLOAD_BYTES } from "./image-limits";
+
+export { MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, MAX_UPLOAD_BYTES } from "./image-limits";
+
 const MAX_INPUT_PIXELS = 50_000_000;
 const MAX_HEIC_PIXELS = 24_000_000;
 
@@ -10,6 +13,7 @@ const MAX_HEIC_PIXELS = 24_000_000;
  * - header — главный баннер 4:5, показывается на 60% высоты экрана;
  * - logo — логотип с прозрачным фоном: вписывается без обрезки и без полей;
  * - icon — иконка раздела меню, не больше 50×50 px.
+ * Все пресеты укладываются в MAX_IMAGE_DIMENSION по каждой стороне.
  * minWidth/minHeight отсекают слишком маленькие исходники до обрезки.
  */
 export type ImagePresetConfig = {
@@ -22,8 +26,8 @@ export type ImagePresetConfig = {
 };
 
 export const IMAGE_PRESETS = {
-  dish: { width: 1200, height: 1200, fit: "cover" },
-  header: { width: 1080, height: 1350, fit: "cover", minWidth: 540, minHeight: 675 },
+  dish: { width: MAX_IMAGE_DIMENSION, height: MAX_IMAGE_DIMENSION, fit: "cover" },
+  header: { width: 960, height: 1200, fit: "cover", minWidth: 540, minHeight: 675 },
   logo: { width: 1024, height: 512, fit: "inside", minWidth: 120, minHeight: 40 },
   icon: {
     width: 50,
@@ -189,6 +193,17 @@ export function createImageProcessingGate(limit: number) {
 
 const runImageProcessing = createImageProcessingGate(2);
 
+/**
+ * Пробуем кодировать от лучшего качества к худшему, пока готовый файл
+ * не уложится в MAX_IMAGE_BYTES. Для обычных фото срабатывает первая попытка.
+ */
+const WEBP_QUALITY_STEPS = [82, 72, 62, 52, 42, 32, 24] as const;
+
+type EncodedImage = {
+  data: Buffer;
+  info: { width: number; height: number };
+};
+
 function orientedDimensions(meta: Metadata): Dimensions {
   const width = meta.width ?? 0;
   const height = meta.height ?? 0;
@@ -274,7 +289,7 @@ async function renderImage(input: Buffer, preset: ImagePreset): Promise<Processe
 
     const target = getTargetSize(config, sourceSize);
 
-    const { data, info } = await pipeline
+    const resized = pipeline
       .rotate() // автоповорот по EXIF
       .resize({
         width: target.width,
@@ -282,16 +297,35 @@ async function renderImage(input: Buffer, preset: ImagePreset): Promise<Processe
         fit: config.fit,
         position: config.fit === "cover" ? "attention" : "centre",
         background: config.background,
-      })
-      .webp({ quality: 82, effort: 4 })
-      .toBuffer({ resolveWithObject: true });
+      });
+
+    let encoded: EncodedImage | null = null;
+    for (const quality of WEBP_QUALITY_STEPS) {
+      encoded = await resized
+        .clone()
+        .webp({
+          quality,
+          effort: 4,
+          alphaQuality: Math.min(quality, 80),
+        })
+        .toBuffer({ resolveWithObject: true });
+      if (encoded.data.length <= MAX_IMAGE_BYTES) break;
+    }
+
+    if (!encoded || encoded.data.length > MAX_IMAGE_BYTES) {
+      throw new ImageError(
+        "IMAGE_TOO_LARGE",
+        "Не удалось ужать изображение до 2 МБ. Попробуйте другое фото.",
+        422,
+      );
+    }
 
     return {
-      buffer: data,
-      width: info.width,
-      height: info.height,
+      buffer: encoded.data,
+      width: encoded.info.width,
+      height: encoded.info.height,
       contentType: "image/webp",
-      bytes: data.length,
+      bytes: encoded.data.length,
     };
   } catch (error) {
     if (error instanceof ImageError) throw error;

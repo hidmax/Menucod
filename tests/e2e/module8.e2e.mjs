@@ -184,7 +184,7 @@ test(
       const header = await upload("header", await png(1500, 1500));
       assert.equal(header.status, 201, await header.clone().text());
       const headerData = (await header.json()).data;
-      assert.deepEqual([headerData.width, headerData.height], [1080, 1350]);
+      assert.deepEqual([headerData.width, headerData.height], [960, 1200]);
 
       const tinyHeader = await upload("header", await png(200, 200));
       assert.equal(tinyHeader.status, 422);

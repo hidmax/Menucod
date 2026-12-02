@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import sharp from "sharp";
@@ -6,7 +7,10 @@ import sharp from "sharp";
 import {
   assertImageDimensions,
   createImageProcessingGate,
+  IMAGE_PRESETS,
   isImagePreset,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_DIMENSION,
   processImage,
 } from "./images";
 
@@ -63,12 +67,33 @@ test("header preset crops to its ratio and rejects sources that are too small", 
     .toBuffer();
   const main = await processImage(wide, "header");
   assert.equal(main.width / main.height, 4 / 5);
-  assert.ok(main.width <= 1080 && main.height <= 1350);
+  assert.ok(main.width <= MAX_IMAGE_DIMENSION && main.height <= MAX_IMAGE_DIMENSION);
 
   const tiny = await sharp({ create: { width: 300, height: 300, channels: 3, background: "red" } })
     .png()
     .toBuffer();
   await assert.rejects(processImage(tiny, "header"), { code: "IMAGE_TOO_SMALL", status: 422 });
+});
+
+test("all presets stay within the 1200×1200 limit", () => {
+  for (const [name, preset] of Object.entries(IMAGE_PRESETS)) {
+    assert.ok(
+      preset.width <= MAX_IMAGE_DIMENSION && preset.height <= MAX_IMAGE_DIMENSION,
+      `${name}: ${preset.width}×${preset.height}`,
+    );
+  }
+});
+
+test("dish output never exceeds 2 MB even for noisy RGBA input", async () => {
+  const input = randomBytes(1200 * 1200 * 4);
+  const result = await processImage(
+    await sharp(input, { raw: { width: 1200, height: 1200, channels: 4 } })
+      .png()
+      .toBuffer(),
+    "dish",
+  );
+  assert.deepEqual([result.width, result.height], [1200, 1200]);
+  assert.ok(result.bytes <= MAX_IMAGE_BYTES, `${result.bytes} bytes`);
 });
 
 test("logo keeps its ratio and transparency; icons are capped at 50x50", async () => {

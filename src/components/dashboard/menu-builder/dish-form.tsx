@@ -373,8 +373,8 @@ export function DishForm({
             <p className="text-xs font-semibold text-warn">Рекомендуем 1200 × 1200 px</p>
             <ul className="mt-1 flex flex-col gap-1 text-xs leading-5 text-muted">
               <li>
-                Квадратное фото 1:1 (1200 × 1200 px). Неквадратное обрежется по центру вдоль длинной
-                стороны.
+                Квадратное фото 1:1 (1200 × 1200 px), готовый файл — до 2 МБ. Неквадратное обрежется
+                по центру вдоль длинной стороны.
               </li>
               <li>JPG, PNG, WebP или HEIC с iPhone, исходник до 10 МБ.</li>
               <li>

@@ -7,10 +7,12 @@
  * их напрямую в браузере шефа. Превью живут около 30 дней (max-age=2592000).
  */
 
+import { MAX_IMAGE_BYTES } from "@/lib/image-limits";
+
 const YANDEX_API = "https://cloud-api.yandex.net/v1/disk/public/resources";
 
-/** «Уже оптимизированное» фото: больше этого не скачиваем/не копируем как есть. */
-export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+/** Готовое фото из Яндекса: не больше 2 МБ (размеры проверяются в photos.ts). */
+export const MAX_PHOTO_BYTES = MAX_IMAGE_BYTES;
 
 /** Время на один сетевой запрос к Яндекс.Диску (метаданные или файл). */
 const YANDEX_TIMEOUT_MS = 30_000;

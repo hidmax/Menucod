@@ -53,10 +53,11 @@ async function readBodyWithLimit(request: Request, limit: number): Promise<Uint8
 /**
  * POST /api/uploads
  * multipart/form-data:
- *   - file    — изображение (JPEG/PNG/WebP/AVIF/HEIC, до 10 МБ)
- *   - venueId — id заведения
- *   - preset  — dish (1:1) | header (главный баннер 4:5) |
- *               logo (PNG/WebP с прозрачным фоном) | icon (иконка раздела ≤50×50), по умолчанию dish
+ *   - file    — изображение (JPEG/PNG/WebP/AVIF/HEIC, до 10 МБ);
+ *   - venueId — id заведения;
+ *   - preset  — dish (1:1 1200×1200) | header (4:5 960×1200) |
+ *               logo (PNG/WebP с прозрачным фоном) | icon (иконка раздела ≤50×50), по умолчанию dish.
+ * Готовый WebP — не больше 2 МБ и 1200 px по каждой стороне.
  *
  * Требует активную сессию и доступ к заведению (`venue_access` либо владение
  * организацией). Чужой venueId блокируется до обработки изображения.

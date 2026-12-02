@@ -2,16 +2,9 @@ import { randomUUID } from "node:crypto";
 
 import { prisma } from "@/lib/prisma";
 import { uploadObject } from "@/lib/s3";
+import { fitsMenuPhotoLimits } from "@/lib/webp";
 
 import { downloadPublicFile } from "./yandex";
-
-function isWebP(buffer: Buffer): boolean {
-  return (
-    buffer.length >= 12 &&
-    buffer.toString("ascii", 0, 4) === "RIFF" &&
-    buffer.toString("ascii", 8, 12) === "WEBP"
-  );
-}
 
 export type AttachPhotosResult = {
   attached: number;
@@ -21,7 +14,8 @@ export type AttachPhotosResult = {
 /**
  * Скачивает оригиналы фото из Яндекс.Диска, дешёво проверяет формат/размер и
  * копирует готовые WebP в S3 напрямую (без sharp — сервер не тратит CPU).
- * Не-WebP или слишком большие файлы пропускаются (их владелец загрузит вручную).
+ * Не-WebP, файлы больше 2 МБ или больше 1200×1200 px пропускаются (их владелец
+ * загрузит вручную).
  * `itemToDishId` — соответствие id блюда формы → id созданного Dish.
  */
 export async function attachPhotosFromYandex(
@@ -47,7 +41,7 @@ export async function attachPhotosFromYandex(
 
     try {
       const bytes = await downloadPublicFile(sourceUrl, item.sourcePath);
-      if (!isWebP(bytes)) {
+      if (!fitsMenuPhotoLimits(bytes)) {
         skipped++;
         continue;
       }
