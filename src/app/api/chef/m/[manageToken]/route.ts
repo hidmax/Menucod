@@ -1,5 +1,7 @@
 import { chefItemSelect } from "@/lib/chef/select";
 import { prisma } from "@/lib/prisma";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { hasTrustedOrigin } from "@/lib/security/origin";
 
 type RouteContext = { params: Promise<{ manageToken: string }> };
 
@@ -37,8 +39,23 @@ export async function GET(_request: Request, context: RouteContext): Promise<Res
 }
 
 /** Удалить форму по ссылке управления. */
-export async function DELETE(_request: Request, context: RouteContext): Promise<Response> {
+export async function DELETE(request: Request, context: RouteContext): Promise<Response> {
   const { manageToken } = await context.params;
+
+  if (!hasTrustedOrigin(request)) {
+    return jsonError("Недоверенный источник запроса.", 403);
+  }
+
+  const deleteLimit = await checkRateLimit(`chef:delete:${manageToken}`, 10, 60 * 60 * 1000);
+  if (!deleteLimit.allowed) {
+    return Response.json(
+      { error: "Слишком много запросов. Подождите немного." },
+      {
+        status: 429,
+        headers: { ...noStore, "Retry-After": String(deleteLimit.retryAfterSeconds) },
+      },
+    );
+  }
 
   try {
     const collection = await prisma.chefCollection.findUnique({

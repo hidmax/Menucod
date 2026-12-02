@@ -5,9 +5,6 @@ import { uploadObject } from "@/lib/s3";
 
 import { downloadPublicFile } from "./yandex";
 
-/** «Уже оптимизированное» фото: больше этого не копируем как есть. */
-const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
-
 function isWebP(buffer: Buffer): boolean {
   return (
     buffer.length >= 12 &&
@@ -50,7 +47,7 @@ export async function attachPhotosFromYandex(
 
     try {
       const bytes = await downloadPublicFile(sourceUrl, item.sourcePath);
-      if (!isWebP(bytes) || bytes.length > MAX_PHOTO_BYTES) {
+      if (!isWebP(bytes)) {
         skipped++;
         continue;
       }

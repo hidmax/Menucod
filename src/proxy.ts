@@ -52,6 +52,8 @@ function contentSecurityPolicy(): string {
   } catch {
     // S3 не настроен — без его адреса в img-src/connect-src.
   }
+  // Превью фото из Яндекс.Диска на страницах формы шефа (/c/[token], /chef).
+  directives[3] += " https://*.disk.yandex.ru https://*.yandex.net";
   return directives.join("; ");
 }
 
@@ -89,7 +91,12 @@ export async function proxy(request: NextRequest) {
 
   const hasSessionCookie = SESSION_COOKIES.some((name) => request.cookies.has(name));
 
-  if (!hasSessionCookie) {
+  // Редирект на вход нужен только для кабинета; публичные страницы (login, chef, c)
+  // просто получают CSP и рендерятся без cookie-проверки.
+  const isDashboardPath =
+    request.nextUrl.pathname === "/dashboard" || request.nextUrl.pathname.startsWith("/dashboard/");
+
+  if (isDashboardPath && !hasSessionCookie) {
     const loginUrl = new URL("/login", request.url);
     loginUrl.searchParams.set("next", `${request.nextUrl.pathname}${request.nextUrl.search}`);
     return withSecurityHeaders(NextResponse.redirect(loginUrl));
@@ -101,5 +108,17 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/dashboard", "/dashboard/:path*", "/r/:slug"],
+  matcher: [
+    "/dashboard",
+    "/dashboard/:path*",
+    "/r/:slug",
+    "/login",
+    "/register",
+    "/forgot-password",
+    "/reset-password",
+    "/privacy",
+    "/chef",
+    "/chef/:path*",
+    "/c/:token",
+  ],
 };

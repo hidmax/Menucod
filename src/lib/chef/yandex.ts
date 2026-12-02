@@ -9,6 +9,12 @@
 
 const YANDEX_API = "https://cloud-api.yandex.net/v1/disk/public/resources";
 
+/** «Уже оптимизированное» фото: больше этого не скачиваем/не копируем как есть. */
+export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+
+/** Время на один сетевой запрос к Яндекс.Диску (метаданные или файл). */
+const YANDEX_TIMEOUT_MS = 30_000;
+
 const IMAGE_MIME = new Set([
   "image/jpeg",
   "image/png",
@@ -70,6 +76,15 @@ function toFile(resource: Resource): YandexFile {
   };
 }
 
+/** Ссылки на скачивание Яндекс отдаёт на своих хостах; чужие не принимаем. */
+function isTrustedYandexDownloadHost(hostname: string): boolean {
+  return (
+    hostname === "downloader.disk.yandex.ru" ||
+    hostname.endsWith(".disk.yandex.ru") ||
+    hostname.endsWith(".yandex.net")
+  );
+}
+
 async function fetchMeta(publicUrl: string, offset: number): Promise<Resource> {
   const url = new URL(YANDEX_API);
   url.searchParams.set("public_key", publicUrl);
@@ -78,7 +93,10 @@ async function fetchMeta(publicUrl: string, offset: number): Promise<Resource> {
   url.searchParams.set("sort", "name");
   url.searchParams.set("preview_size", "XXXL");
 
-  const response = await fetch(url, { cache: "no-store" });
+  const response = await fetch(url, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(YANDEX_TIMEOUT_MS),
+  });
   if (!response.ok) {
     if (response.status === 404) {
       throw new YandexDiskError(
@@ -120,8 +138,16 @@ export async function listPublicImages(publicUrl: string): Promise<YandexFile[]>
   return items.filter(isImageWithPreview).map(toFile).slice(0, MAX_ITEMS);
 }
 
-/** Скачивает оригинал файла из публичной папки. `path` — путь относительно корня папки. */
-export async function downloadPublicFile(publicUrl: string, path: string): Promise<Buffer> {
+/**
+ * Скачивает оригинал файла из публичной папки. `path` — путь относительно корня папки.
+ * Тело читается потоково с жёстким лимитом `maxBytes`; ссылка на скачивание должна
+ * вести на хост Яндекса. Файл больше лимита отсекается до полного скачивания в память.
+ */
+export async function downloadPublicFile(
+  publicUrl: string,
+  path: string,
+  maxBytes: number = MAX_PHOTO_BYTES,
+): Promise<Buffer> {
   const metaUrl = new URL(`${YANDEX_API}/download`);
   metaUrl.searchParams.set("public_key", publicUrl);
   // Для ссылки на один файл path равен "/" и его указывать не нужно.
@@ -129,7 +155,10 @@ export async function downloadPublicFile(publicUrl: string, path: string): Promi
     metaUrl.searchParams.set("path", path);
   }
 
-  const metaResponse = await fetch(metaUrl, { cache: "no-store" });
+  const metaResponse = await fetch(metaUrl, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(YANDEX_TIMEOUT_MS),
+  });
   if (!metaResponse.ok) {
     throw new YandexDiskError("Не удалось получить ссылку на скачивание файла.", 502);
   }
@@ -139,11 +168,53 @@ export async function downloadPublicFile(publicUrl: string, path: string): Promi
     throw new YandexDiskError("Не удалось получить ссылку на скачивание файла.", 502);
   }
 
-  const fileResponse = await fetch(meta.href, { cache: "no-store" });
+  let hrefUrl: URL;
+  try {
+    hrefUrl = new URL(meta.href);
+  } catch {
+    throw new YandexDiskError("Некорректная ссылка на скачивание файла.", 502);
+  }
+  if (!isTrustedYandexDownloadHost(hrefUrl.hostname)) {
+    throw new YandexDiskError("Ссылка на скачивание ведёт на недоверенный хост.", 502);
+  }
+
+  const fileResponse = await fetch(meta.href, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(YANDEX_TIMEOUT_MS),
+  });
   if (!fileResponse.ok) {
     throw new YandexDiskError("Не удалось скачать файл с Яндекс.Диска.", 502);
   }
 
-  const arrayBuffer = await fileResponse.arrayBuffer();
-  return Buffer.from(arrayBuffer);
+  const contentLength = Number(fileResponse.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new YandexDiskError("Файл слишком большой для переноса фото.", 413);
+  }
+
+  const reader = fileResponse.body?.getReader();
+  if (!reader) {
+    throw new YandexDiskError("Не удалось прочитать файл с Яндекс.Диска.", 502);
+  }
+
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        void reader.cancel().catch(() => {});
+        throw new YandexDiskError("Файл слишком большой для переноса фото.", 413);
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (error instanceof YandexDiskError) throw error;
+    throw new YandexDiskError("Не удалось скачать файл с Яндекс.Диска.", 502);
+  }
+
+  return Buffer.concat(chunks, totalBytes);
 }

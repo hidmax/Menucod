@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { extractRequestMeta } from "@/lib/request-meta";
 import { readJsonBody } from "@/lib/security/json-body";
+import { hasTrustedOrigin } from "@/lib/security/origin";
 
 const noStore = { "Cache-Control": "private, no-store" };
 
@@ -26,6 +27,10 @@ function jsonError(
  * ссылку для шефа и ссылку управления.
  */
 export async function POST(request: Request): Promise<Response> {
+  if (!hasTrustedOrigin(request)) {
+    return jsonError("Недоверенный источник запроса.", 403);
+  }
+
   const meta = extractRequestMeta(request.headers);
   if (meta.ip) {
     const limit = await checkRateLimit(`chef:create:ip:${meta.ip}`, 20, 60 * 60 * 1000);
@@ -52,6 +57,14 @@ export async function POST(request: Request): Promise<Response> {
 
     const { name, publicUrl, venueId } = parsed.data;
 
+    if (venueId) {
+      const venue = await prisma.venue.findFirst({
+        where: { id: venueId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!venue) return jsonError("Заведение не найдено.", 404);
+    }
+
     let files;
     try {
       files = await listPublicImages(publicUrl);
@@ -73,16 +86,14 @@ export async function POST(request: Request): Promise<Response> {
         data: { name, shareToken, manageToken, sourceUrl: publicUrl, venueId: venueId ?? null },
         select: { id: true, name: true },
       });
-      for (const [index, file] of files.entries()) {
-        await tx.chefItem.create({
-          data: {
-            collectionId: created.id,
-            imageUrl: file.preview,
-            sourcePath: file.path,
-            sortOrder: index * 10,
-          },
-        });
-      }
+      await tx.chefItem.createMany({
+        data: files.map((file, index) => ({
+          collectionId: created.id,
+          imageUrl: file.preview,
+          sourcePath: file.path,
+          sortOrder: index * 10,
+        })),
+      });
       return created;
     });
 

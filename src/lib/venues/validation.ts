@@ -10,6 +10,8 @@ import {
 const RESERVED_VENUE_SLUGS = new Set([
   "admin",
   "api",
+  "c",
+  "chef",
   "dashboard",
   "r",
   "auth",

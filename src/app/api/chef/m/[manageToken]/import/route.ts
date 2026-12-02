@@ -3,7 +3,9 @@ import { z } from "zod";
 import { yandexPublicUrlSchema } from "@/lib/chef/validation";
 import { listPublicImages, YandexDiskError } from "@/lib/chef/yandex";
 import { prisma } from "@/lib/prisma";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { readJsonBody } from "@/lib/security/json-body";
+import { hasTrustedOrigin } from "@/lib/security/origin";
 
 type RouteContext = { params: Promise<{ manageToken: string }> };
 
@@ -20,6 +22,21 @@ const importSchema = z.object({
 /** Добавить фотографии из папки Яндекс.Диска в форму. */
 export async function POST(request: Request, context: RouteContext): Promise<Response> {
   const { manageToken } = await context.params;
+
+  if (!hasTrustedOrigin(request)) {
+    return jsonError("Недоверенный источник запроса.", 403);
+  }
+
+  const importLimit = await checkRateLimit(`chef:import:${manageToken}`, 20, 60 * 60 * 1000);
+  if (!importLimit.allowed) {
+    return Response.json(
+      { error: "Слишком много импортов. Подождите немного." },
+      {
+        status: 429,
+        headers: { ...noStore, "Retry-After": String(importLimit.retryAfterSeconds) },
+      },
+    );
+  }
 
   try {
     const body = await readJsonBody(request);
@@ -54,16 +71,14 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
 
     const lastSortOrder = collection.items[0]?.sortOrder ?? -10;
     await prisma.$transaction(async (tx) => {
-      for (const [index, file] of files.entries()) {
-        await tx.chefItem.create({
-          data: {
-            collectionId: collection.id,
-            imageUrl: file.preview,
-            sourcePath: file.path,
-            sortOrder: lastSortOrder + (index + 1) * 10,
-          },
-        });
-      }
+      await tx.chefItem.createMany({
+        data: files.map((file, index) => ({
+          collectionId: collection.id,
+          imageUrl: file.preview,
+          sourcePath: file.path,
+          sortOrder: lastSortOrder + (index + 1) * 10,
+        })),
+      });
     });
 
     return Response.json({ data: { added: files.length } }, { headers: noStore });

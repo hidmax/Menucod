@@ -11,7 +11,9 @@ import {
   requireMenuVenueAccess,
 } from "@/lib/menu/access";
 import { prisma } from "@/lib/prisma";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { readJsonBody } from "@/lib/security/json-body";
+import { hasTrustedOrigin } from "@/lib/security/origin";
 
 type RouteContext = { params: Promise<{ manageToken: string }> };
 
@@ -41,8 +43,23 @@ type VariantJson = {
 export async function POST(request: Request, context: RouteContext): Promise<Response> {
   const { manageToken } = await context.params;
 
+  if (!hasTrustedOrigin(request)) {
+    return jsonError("Недоверенный источник запроса.", 403);
+  }
+
   try {
     const user = await requireAuth();
+
+    const convertLimit = await checkRateLimit(`chef:convert:user:${user.id}`, 10, 60 * 60 * 1000);
+    if (!convertLimit.allowed) {
+      return Response.json(
+        { error: "Слишком много конвертаций. Подождите немного." },
+        {
+          status: 429,
+          headers: { ...noStore, "Retry-After": String(convertLimit.retryAfterSeconds) },
+        },
+      );
+    }
 
     const collection = await prisma.chefCollection.findUnique({
       where: { manageToken },
@@ -80,73 +97,76 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       return jsonError("Нет заполненных блюд (с названием) для переноса в меню.", 400);
     }
 
-    const result = await prisma.$transaction(async (tx) => {
-      const itemToDishId = new Map<string, string>();
-      let categories = 0;
-      let dishes = 0;
-      let categorySort = 0;
+    const result = await prisma.$transaction(
+      async (tx) => {
+        const itemToDishId = new Map<string, string>();
+        let categories = 0;
+        let dishes = 0;
+        let categorySort = 0;
 
-      for (const [categoryName, items] of groups) {
-        const category = await tx.category.create({
-          data: {
-            venueId: collection.venueId!,
-            name: categoryName,
-            sortOrder: categorySort * 10,
-          },
-        });
-        categories++;
-        categorySort++;
-
-        let dishSort = 0;
-        for (const item of items) {
-          const variants = (item.variants as unknown as VariantJson[]) ?? [];
-          const hasVariants = variants.length > 0;
-
-          const dish = await tx.dish.create({
+        for (const [categoryName, items] of groups) {
+          const category = await tx.category.create({
             data: {
-              categoryId: category.id,
-              name: item.name,
-              description: item.description || null,
-              basePriceKopecks: hasVariants ? null : item.priceKopecks,
-              weightValues: !hasVariants && item.weightValue != null ? [item.weightValue] : [],
-              weightUnit: !hasVariants && item.weightValue != null ? item.weightUnit : null,
-              calories: item.calories,
-              proteins: item.proteins,
-              fats: item.fats,
-              carbs: item.carbs,
-              spiciness: item.spiciness,
-              allergens: item.allergens,
-              sortOrder: dishSort * 10,
+              venueId: collection.venueId!,
+              name: categoryName,
+              sortOrder: categorySort * 10,
             },
           });
-          itemToDishId.set(item.id, dish.id);
-          dishes++;
-          dishSort++;
+          categories++;
+          categorySort++;
 
-          if (hasVariants) {
-            for (const [variantIndex, variant] of variants.entries()) {
-              await tx.dishVariant.create({
-                data: {
-                  dishId: dish.id,
-                  label: variant.label,
-                  priceKopecks: variant.priceKopecks,
-                  weightValues: variant.weightValue != null ? [variant.weightValue] : [],
-                  weightUnit: variant.weightValue != null ? variant.weightUnit : null,
-                  sortOrder: variantIndex * 10,
-                },
-              });
+          let dishSort = 0;
+          for (const item of items) {
+            const variants = (item.variants as unknown as VariantJson[]) ?? [];
+            const hasVariants = variants.length > 0;
+
+            const dish = await tx.dish.create({
+              data: {
+                categoryId: category.id,
+                name: item.name,
+                description: item.description || null,
+                basePriceKopecks: hasVariants ? null : item.priceKopecks,
+                weightValues: !hasVariants && item.weightValue != null ? [item.weightValue] : [],
+                weightUnit: !hasVariants && item.weightValue != null ? item.weightUnit : null,
+                calories: item.calories,
+                proteins: item.proteins,
+                fats: item.fats,
+                carbs: item.carbs,
+                spiciness: item.spiciness,
+                allergens: item.allergens,
+                sortOrder: dishSort * 10,
+              },
+            });
+            itemToDishId.set(item.id, dish.id);
+            dishes++;
+            dishSort++;
+
+            if (hasVariants) {
+              for (const [variantIndex, variant] of variants.entries()) {
+                await tx.dishVariant.create({
+                  data: {
+                    dishId: dish.id,
+                    label: variant.label,
+                    priceKopecks: variant.priceKopecks,
+                    weightValues: variant.weightValue != null ? [variant.weightValue] : [],
+                    weightUnit: variant.weightValue != null ? variant.weightUnit : null,
+                    sortOrder: variantIndex * 10,
+                  },
+                });
+              }
             }
           }
         }
-      }
 
-      await tx.chefCollection.update({
-        where: { id: collection.id },
-        data: { convertedAt: new Date() },
-      });
+        await tx.chefCollection.update({
+          where: { id: collection.id },
+          data: { convertedAt: new Date() },
+        });
 
-      return { categories, dishes, skipped, itemToDishId };
-    });
+        return { categories, dishes, skipped, itemToDishId };
+      },
+      { timeout: 30_000 },
+    );
 
     const { itemToDishId, ...summary } = result;
 

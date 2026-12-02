@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { extractRequestMeta } from "@/lib/request-meta";
 import { readJsonBody } from "@/lib/security/json-body";
+import { hasTrustedOrigin } from "@/lib/security/origin";
 
 type RouteContext = { params: Promise<{ token: string }> };
 
@@ -49,6 +50,10 @@ export async function GET(_request: Request, context: RouteContext): Promise<Res
 /** Шеф сохраняет подпись к одной фотографии. Без входа, по секретному токену. */
 export async function PATCH(request: Request, context: RouteContext): Promise<Response> {
   const { token } = await context.params;
+
+  if (!hasTrustedOrigin(request)) {
+    return jsonError("Недоверенный источник запроса.", 403);
+  }
 
   const meta = extractRequestMeta(request.headers);
   const tokenLimit = await checkRateLimit(`chef:save:${token}`, 240, 60 * 1000);
