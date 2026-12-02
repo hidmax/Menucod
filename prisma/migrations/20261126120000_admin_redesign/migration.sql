@@ -1,0 +1,10 @@
+ALTER TABLE "venues" ADD COLUMN "menuOptionsJson" JSONB NOT NULL DEFAULT '{}';
+
+ALTER TABLE "categories"
+  ADD COLUMN "iconImageKey" TEXT,
+  ADD COLUMN "iconImageUrl" TEXT;
+
+ALTER TABLE "dishes"
+  ADD COLUMN "proteins" DOUBLE PRECISION,
+  ADD COLUMN "fats" DOUBLE PRECISION,
+  ADD COLUMN "carbs" DOUBLE PRECISION;

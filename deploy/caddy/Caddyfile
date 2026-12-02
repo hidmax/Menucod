@@ -1,0 +1,56 @@
+# ---------------------------------------------------------------------------
+# DigitalMenu — продакшен-ingress (Caddy)
+#
+# Основной (канонический) домен: menu.example.com.
+# www редиректит на основной домен.
+# HTTPS выдаётся автоматически (Let's Encrypt): A-записи доменов должны
+# указывать на этот сервер (см. deploy/DNS-regru.md).
+#
+# Размещение: /etc/caddy/Caddyfile (запуск — deploy/server-steps.md, шаг 4).
+# Заголовки безопасности (HSTS, CSP, X-Frame-Options и др.) ставит само
+# приложение (next.config.ts + src/proxy.ts) — здесь их не дублируем.
+# ---------------------------------------------------------------------------
+
+{
+	# Адрес для уведомлений Let's Encrypt (формат валиден, ящик не обязан существовать).
+	email ops@example.com
+
+	# Админ-API наружу не нужен — только на localhost:2019.
+	admin localhost:2019
+}
+
+menu.example.com {
+	# Сжатие: zstd там, где поддерживается, gzip — запасной вариант.
+	encode zstd gzip
+
+	# Загрузка фото ограничена приложением 11 МБ; запас на multipart-оверхед.
+	request_body {
+		max_size 15MB
+	}
+
+	# Приложение слушает 127.0.0.1:3000 (контейнер digitalmenu).
+	# X-Forwarded-For ПЕРЕЗАПИСЫВАЕТСЯ реальным IP клиента: приложение берёт
+	# последний IP цепочки (TRUSTED_CLIENT_IP_HEADER, docs/decisions.md §15),
+	# поэтому подделать заголовок снаружи нельзя.
+	reverse_proxy 127.0.0.1:3000 {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto {scheme}
+		header_up Host {host}
+		# Публичное меню стримит RSC — ответ не буферизуем.
+		flush_interval -1
+	}
+
+	# Логи доступа для разбора инцидентов (IP и User-Agent — ПДн, хранить по 152-ФЗ).
+	log {
+		output file /var/log/caddy/access.log {
+			roll_size 20MB
+			roll_keep 10
+		}
+	}
+}
+
+# Резервные домены и www — 301 на канонический (путь и query сохраняются).
+www.menu.example.com {
+	redir https://menu.example.com{uri} permanent
+}
+

@@ -1,0 +1,21 @@
+/** Поля ChefItem, возвращаемые в API (одинаковы для шефа и для владельца). */
+export const chefItemSelect = {
+  id: true,
+  imageUrl: true,
+  sortOrder: true,
+  name: true,
+  category: true,
+  description: true,
+  composition: true,
+  priceKopecks: true,
+  weightValue: true,
+  weightUnit: true,
+  calories: true,
+  proteins: true,
+  fats: true,
+  carbs: true,
+  spiciness: true,
+  allergens: true,
+  variants: true,
+  filledAt: true,
+} as const;

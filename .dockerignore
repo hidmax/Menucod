@@ -1,0 +1,16 @@
+.git
+.github
+.next
+.stand
+node_modules
+test-results
+.env
+.env.*
+!.env.example
+menu_ux
+menu_ux_darck
+menu_admin_ux
+menu_ux.zip
+docs
+tests
+*.md

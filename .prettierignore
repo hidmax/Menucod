@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+build
+coverage
+package-lock.json
+prisma/migrations
+next-env.d.ts
+SPEC.md
+AGENTS.md
+.env*
+docs/reference/**
+menu_ux/**
+menu_ux_darck/**

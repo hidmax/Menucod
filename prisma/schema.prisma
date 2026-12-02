@@ -1,0 +1,587 @@
+// DigitalMenu — схема БД (SPEC.md v4.0, раздел 4).
+// Все денежные значения — Int в копейках (ограничение PostgreSQL Int: 2 147 483 647 коп. ≈ 21,5 млн ₽ на запись).
+// Soft delete — через deletedAt у пользователей, организаций, заведений и сущностей меню.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum GlobalRole {
+  OWNER
+  STAFF_MANAGER
+  PARTNER
+  AGENT
+  CLIENT
+}
+
+/// Роль пользователя внутри конкретного заведения.
+enum VenueAccessRole {
+  CLIENT_OWNER
+  PARTNER_MANAGER
+  STAFF
+}
+
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  GRACE
+  SUSPENDED
+}
+
+enum BillingPlan {
+  MONTH
+  QUARTER
+  YEAR
+}
+
+enum InvoiceStatus {
+  PENDING
+  PAID
+  CANCELLED
+  REFUNDED
+}
+
+enum CommissionType {
+  ACCRUAL
+  REVERSAL
+}
+
+enum CommissionStatus {
+  SCHEDULED
+  AVAILABLE
+  PAID
+}
+
+enum PayoutStatus {
+  PENDING
+  APPROVED
+  PAID
+}
+
+enum ServiceDealStatus {
+  NEW
+  PAID
+  COMPLETED
+  PAYOUT_DONE
+}
+
+enum WeightUnit {
+  G
+  ML
+  PCS
+}
+
+// ---------------------------------------------------------------------------
+// 1. Пользователи
+// ---------------------------------------------------------------------------
+
+model User {
+  id                String     @id @default(cuid())
+  email             String     @unique
+  passwordHash      String
+  name              String
+  phone             String?
+  globalRole        GlobalRole @default(CLIENT)
+  /// Уникальный код для реферальной ссылки `?ref=CODE`.
+  referralCode      String?    @unique
+  /// Подтверждение политики конфиденциальности (152-ФЗ).
+  consentAcceptedAt DateTime?
+  /// Версия политики, действовавшая на момент регистрации.
+  consentVersion    String?
+  /// Версия сессии: инкремент при сбросе пароля инвалидирует старые JWT.
+  sessionVersion    Int        @default(0)
+  passwordChangedAt DateTime?
+  lastLoginAt       DateTime?
+  /// Кто привёл пользователя по реферальной ссылке при регистрации.
+  referredByUserId  String?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+  deletedAt         DateTime?
+
+  ownedOrganizations  Organization[]       @relation("OrganizationOwner")
+  venueAccess         VenueAccess[]
+  referredVenues      Venue[]              @relation("VenueReferrer")
+  referredBy          User?                @relation("UserReferrals", fields: [referredByUserId], references: [id], onDelete: SetNull)
+  referredUsers       User[]               @relation("UserReferrals")
+  passwordResetTokens PasswordResetToken[]
+  invoicesMarked      Invoice[]            @relation("InvoiceMarkedBy")
+  paymentsMarked      Payment[]            @relation("PaymentMarkedBy")
+  commissions         Commission[]         @relation("CommissionBeneficiary")
+  payoutsReceived     Payout[]             @relation("PayoutBeneficiary")
+  payoutsApproved     Payout[]             @relation("PayoutApprovedBy")
+  serviceDeals        ServiceDeal[]        @relation("ServiceDealPartner")
+  auditLogs           AuditLog[]           @relation("AuditActor")
+
+  @@index([globalRole])
+  @@index([referredByUserId])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+/// Одноразовый токен сброса пароля. В БД хранится только SHA-256 хеш токена.
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+  @@map("password_reset_tokens")
+}
+
+/// HMAC-ключи и атомарные счётчики rate limit между всеми экземплярами приложения.
+model RateLimitBucket {
+  key     String   @id @db.VarChar(64)
+  count   Int
+  resetAt DateTime
+
+  @@index([resetAt])
+  @@map("rate_limit_buckets")
+}
+
+// ---------------------------------------------------------------------------
+// 2. Организации (клиенты платформы)
+// ---------------------------------------------------------------------------
+
+model Organization {
+  id          String    @id @default(cuid())
+  name        String
+  inn         String?
+  ownerUserId String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  owner  User    @relation("OrganizationOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  venues Venue[]
+
+  @@index([ownerUserId])
+  @@index([deletedAt])
+  @@map("organizations")
+}
+
+// ---------------------------------------------------------------------------
+// 3. Заведения
+// ---------------------------------------------------------------------------
+
+model Venue {
+  id                   String    @id @default(cuid())
+  organizationId       String
+  name                 String
+  /// Постоянная часть публичного URL: /r/[slug]. Меняется только через slug_history + 301.
+  slug                 String    @unique
+  templateId           String    @default("classic")
+  themeJson            Json      @default("{}")
+  contactsJson         Json      @default("{}")
+  /// Какие поля карточки блюда включены в конструкторе: allergens, calories, nutrition (КБЖУ).
+  menuOptionsJson      Json      @default("{}")
+  /// Привёл агент или партнёр.
+  referrerUserId       String?
+  /// Зафиксированная ставка агента/партнёра: 10, 15 или 30 (%). NULL — ещё не зафиксирована.
+  lockedCommissionRate Int?
+  /// Переопределение льготного периода в днях (по умолчанию 5).
+  graceDaysOverride    Int?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+  deletedAt            DateTime?
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  referrer     User?         @relation("VenueReferrer", fields: [referrerUserId], references: [id], onDelete: SetNull)
+  access       VenueAccess[]
+  slugHistory  SlugHistory[]
+  subscription Subscription?
+  invoices     Invoice[]
+  commissions  Commission[]
+  serviceDeals ServiceDeal[]
+  categories   Category[]
+
+  @@index([organizationId])
+  @@index([referrerUserId])
+  @@index([deletedAt])
+  @@map("venues")
+}
+
+model VenueAccess {
+  id        String          @id @default(cuid())
+  venueId   String
+  userId    String
+  role      VenueAccessRole
+  createdAt DateTime        @default(now())
+
+  venue Venue @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([venueId, userId])
+  @@index([userId])
+  @@map("venue_access")
+}
+
+/// История прежних slug для 301-редиректов, чтобы напечатанные QR не ломались.
+model SlugHistory {
+  id        String   @id @default(cuid())
+  venueId   String
+  oldSlug   String   @unique
+  createdAt DateTime @default(now())
+
+  venue Venue @relation(fields: [venueId], references: [id], onDelete: Cascade)
+
+  @@index([venueId])
+  @@map("slug_history")
+}
+
+// ---------------------------------------------------------------------------
+// 4. Подписки, счета, оплаты
+// ---------------------------------------------------------------------------
+
+model Subscription {
+  id               String             @id @default(cuid())
+  venueId          String             @unique
+  status           SubscriptionStatus @default(TRIAL)
+  plan             BillingPlan        @default(MONTH)
+  /// Строковый тариф-код для расширения прайса без enum-миграций в Релизе 2.
+  planCode         String             @default("MONTH") @db.VarChar(32)
+  /// Текущий оплаченный период; физический столбец сохранён как paidUntil.
+  currentPeriodEnd DateTime?          @map("paidUntil")
+  trialEndsAt      DateTime?
+  graceEndsAt      DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  venue    Venue     @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  invoices Invoice[]
+
+  @@index([status, currentPeriodEnd], map: "subscriptions_status_paidUntil_idx")
+  @@index([status, trialEndsAt])
+  @@index([status, graceEndsAt])
+  @@map("subscriptions")
+}
+
+/// Выставленный счёт. PENDING — ожидает оплаты, PAID — оплачен.
+model Invoice {
+  id                String        @id @default(cuid())
+  venueId           String
+  subscriptionId    String?
+  amountKopecks     Int
+  plan              BillingPlan
+  /// Строковый код тарифа; сумма всегда фиксируется отдельно в amountKopecks.
+  planCode          String        @default("MONTH") @db.VarChar(32)
+  status            InvoiceStatus @default(PENDING)
+  issuedAt          DateTime      @default(now())
+  dueAt             DateTime?
+  paidAt            DateTime?
+  confirmedByUserId String?       @map("markedByUserId")
+  comment           String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  venue        Venue         @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  confirmedBy  User?         @relation("InvoiceMarkedBy", fields: [confirmedByUserId], references: [id], onDelete: SetNull)
+  payment      Payment?
+
+  @@index([venueId, status])
+  @@index([status, dueAt])
+  @@map("invoices")
+}
+
+/// Факт поступления денег по счёту. Комиссии начисляются только по Payment.
+model Payment {
+  id             String   @id @default(cuid())
+  invoiceId      String   @unique
+  amountKopecks  Int
+  paidAt         DateTime @default(now())
+  markedByUserId String?
+  note           String?
+  createdAt      DateTime @default(now())
+
+  invoice     Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  markedBy    User?        @relation("PaymentMarkedBy", fields: [markedByUserId], references: [id], onDelete: SetNull)
+  commissions Commission[]
+
+  @@index([paidAt])
+  @@map("payments")
+}
+
+// ---------------------------------------------------------------------------
+// 5. Партнёрская программа (Релиз 2)
+// ---------------------------------------------------------------------------
+
+model Commission {
+  id                String           @id @default(cuid())
+  paymentId         String
+  venueId           String
+  beneficiaryUserId String
+  /// Индекс месяца внутри оплаченного периода: 0..N-1.
+  periodIndex       Int              @default(0)
+  periodStart       DateTime?
+  periodEnd         DateTime?
+  amountKopecks     Int
+  ratePercent       Int
+  type              CommissionType   @default(ACCRUAL)
+  status            CommissionStatus @default(SCHEDULED)
+  /// Когда комиссия станет доступна к выплате (конец оплаченного месяца + 7 рабочих дней).
+  availableAt       DateTime
+  payoutId          String?
+  /// Ссылка на сторнируемую проводку (для REVERSAL).
+  reversalOfId      String?          @unique
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  payment     Payment     @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  venue       Venue       @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  beneficiary User        @relation("CommissionBeneficiary", fields: [beneficiaryUserId], references: [id], onDelete: Restrict)
+  payout      Payout?     @relation(fields: [payoutId], references: [id], onDelete: SetNull)
+  reversalOf  Commission? @relation("CommissionReversal", fields: [reversalOfId], references: [id], onDelete: SetNull)
+  reversedBy  Commission? @relation("CommissionReversal")
+
+  /// Идемпотентность начисления (SPEC §2.2).
+  @@unique([paymentId, beneficiaryUserId, periodIndex, type])
+  @@index([beneficiaryUserId, status])
+  @@index([beneficiaryUserId, availableAt])
+  @@index([venueId])
+  @@index([payoutId])
+  @@map("commissions")
+}
+
+/// Разовая услуга «Меню под ключ» (35 000 ₽, доля партнёра по умолчанию 85%).
+model ServiceDeal {
+  id                   String            @id @default(cuid())
+  venueId              String
+  partnerUserId        String
+  clientAmountKopecks  Int               @default(3500000)
+  partnerSharePercent  Int               @default(85)
+  partnerAmountKopecks Int
+  status               ServiceDealStatus @default(NEW)
+  payoutId             String?
+  paidAt               DateTime?
+  completedAt          DateTime?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  venue   Venue   @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  partner User    @relation("ServiceDealPartner", fields: [partnerUserId], references: [id], onDelete: Restrict)
+  payout  Payout? @relation(fields: [payoutId], references: [id], onDelete: SetNull)
+
+  @@index([partnerUserId, status])
+  @@index([venueId])
+  @@index([payoutId])
+  @@map("service_deals")
+}
+
+model Payout {
+  id                 String       @id @default(cuid())
+  beneficiaryUserId  String
+  totalAmountKopecks Int
+  status             PayoutStatus @default(PENDING)
+  paymentProofNote   String?
+  paidAt             DateTime?
+  approvedByUserId   String?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  beneficiary  User          @relation("PayoutBeneficiary", fields: [beneficiaryUserId], references: [id], onDelete: Restrict)
+  approvedBy   User?         @relation("PayoutApprovedBy", fields: [approvedByUserId], references: [id], onDelete: SetNull)
+  commissions  Commission[]
+  serviceDeals ServiceDeal[]
+
+  @@index([beneficiaryUserId, status])
+  @@index([status, createdAt])
+  @@map("payouts")
+}
+
+// ---------------------------------------------------------------------------
+// 6. Меню
+// ---------------------------------------------------------------------------
+
+model Category {
+  id           String    @id @default(cuid())
+  venueId      String
+  name         String
+  /// Ключ иконки из предустановленного набора (Lucide/Phosphor).
+  iconKey      String?
+  /// Пользовательская иконка раздела (до 50×50 px). Если задана, заменяет iconKey.
+  iconImageKey String?
+  iconImageUrl String?
+  sortOrder    Int       @default(0)
+  /// Скрыть раздел, не удаляя его (дополнение к soft delete).
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  venue  Venue  @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  dishes Dish[]
+
+  @@index([venueId, sortOrder])
+  @@index([deletedAt])
+  @@map("categories")
+}
+
+model Dish {
+  id               String      @id @default(cuid())
+  categoryId       String
+  name             String
+  description      String?
+  imageUrl         String?
+  /// Ключ объекта в S3 — для удаления/замены файла.
+  imageKey         String?
+  /// Базовая цена. NULL, если у блюда есть только варианты.
+  basePriceKopecks Int?
+  weightValues     Float[]     @default([])
+  weightUnit       WeightUnit?
+  calories         Int?
+  /// БЖУ на порцию, граммы (для ПП-меню).
+  proteins         Float?
+  fats             Float?
+  carbs            Float?
+  /// 0 — не острое, 1 — слегка, 2 — острое, 3 — очень острое.
+  spiciness        Int         @default(0)
+  /// Справочник аллергенов (ключи), например: gluten, lactose, nuts.
+  allergens        String[]    @default([])
+  inStopList       Boolean     @default(false)
+  sortOrder        Int         @default(0)
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  deletedAt        DateTime?
+
+  category Category      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  variants DishVariant[]
+
+  @@index([categoryId, sortOrder])
+  @@index([categoryId, inStopList])
+  @@index([imageKey])
+  @@index([deletedAt])
+  @@map("dishes")
+}
+
+/// A retired immutable dish key cannot be attached again, even if S3 cleanup fails.
+model DishImageRetirement {
+  key       String   @id
+  createdAt DateTime @default(now())
+
+  @@map("dish_image_retirements")
+}
+
+model DishVariant {
+  id           String      @id @default(cuid())
+  dishId       String
+  label        String
+  priceKopecks Int
+  weightValues Float[]     @default([])
+  weightUnit   WeightUnit?
+  sortOrder    Int         @default(0)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  dish Dish @relation(fields: [dishId], references: [id], onDelete: Cascade)
+
+  @@index([dishId, sortOrder])
+  @@map("dish_variants")
+}
+
+// ---------------------------------------------------------------------------
+// 7. «Форма заполнения меню» — отдельный инструмент для шеф-поваров, не связан
+//    с меню и с кабинетом DigitalMenu. Фото открываются напрямую по ссылкам
+//    Яндекс.Диска (ничего не скачивается). Доступ — по секретным токенам без входа.
+// ---------------------------------------------------------------------------
+
+/// Форма заполнения меню: набор фотографий блюд, которые подписывает
+/// шеф-повар. Каждое блюдо относится к «разделу» (категории).
+model ChefCollection {
+  id          String   @id @default(cuid())
+  name        String
+  /// Секрет в публичной ссылке /c/[shareToken] для шефа (без входа).
+  shareToken  String   @unique
+  /// Секрет в ссылке управления /chef/m/[manageToken] для владельца набора (без входа).
+  manageToken String   @unique
+  /// Публичная ссылка на папку Яндекс.Диска, из которой взяли фото.
+  sourceUrl   String?
+  /// Заведение, в которое форма будет преобразована (привязка при создании).
+  venueId     String?
+  /// Когда форма преобразована в меню; после этого правки через ссылку закрыты.
+  convertedAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  items ChefItem[]
+
+  @@index([createdAt])
+  @@map("chef_collections")
+}
+
+/// Одно фото в форме и подписи шеф-повара к нему (супернабор полей блюда).
+model ChefItem {
+  id           String      @id @default(cuid())
+  collectionId String
+  /// Ссылка на превью Яндекс.Диска (открывается напрямую в браузере шефа).
+  imageUrl     String?
+  /// Относительный путь к файлу в публичной папке Яндекс.Диска (для скачивания оригинала).
+  sourcePath   String?
+  sortOrder    Int         @default(0)
+  /// Название блюда.
+  name         String      @default("")
+  /// Раздел (категория) блюда: «Холодные закуски», «Барное меню», «Вина» и т.п.
+  category     String      @default("")
+  /// Описание (способ приготовления и т.п.).
+  description  String      @default("")
+  /// Состав / ингредиенты (отдельное поле для шефа).
+  composition  String      @default("")
+  /// Базовая цена (когда размер один).
+  priceKopecks Int?
+  weightValue  Int?
+  weightUnit   WeightUnit?
+  calories     Int?
+  proteins     Float?
+  fats         Float?
+  carbs        Float?
+  /// 0 — не острое, 1 — слегка, 2 — острое, 3 — очень острое.
+  spiciness    Int         @default(0)
+  /// Справочник аллергенов (ключи) + произвольный текст.
+  allergens    String[]    @default([])
+  /// Дополнительные размеры: [{ label, priceKopecks, weightValue, weightUnit }].
+  variants     Json        @default("[]")
+  /// Когда шеф заполнил название (отметка «готово»).
+  filledAt     DateTime?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  collection ChefCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+
+  @@index([collectionId, sortOrder])
+  @@map("chef_items")
+}
+
+// ---------------------------------------------------------------------------
+// 8. Аудит
+// ---------------------------------------------------------------------------
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  actorUserId String?
+  action      String
+  entityType  String
+  entityId    String
+  payloadJson Json?
+  createdAt   DateTime @default(now())
+
+  actor User? @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorUserId, createdAt])
+  @@index([createdAt])
+  @@map("audit_log")
+}

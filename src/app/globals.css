@@ -1,0 +1,118 @@
+@import "@fontsource/pt-sans/400.css";
+@import "@fontsource/pt-sans/700.css";
+@import "@fontsource/roboto/400.css";
+@import "@fontsource/roboto/700.css";
+@import "@fontsource/noto-sans/400.css";
+@import "@fontsource/noto-sans/700.css";
+@import "@fontsource/lora/400.css";
+@import "@fontsource/lora/700.css";
+@import "@fontsource/merriweather/400.css";
+@import "@fontsource/merriweather/700.css";
+@import "@fontsource/cormorant/500.css";
+@import "@fontsource/cormorant/600.css";
+@import "@fontsource/cormorant/700.css";
+@import "@fontsource/onest/400.css";
+@import "@fontsource/onest/500.css";
+@import "@fontsource/onest/600.css";
+@import "@fontsource/onest/700.css";
+@import "tailwindcss";
+
+/*
+ * Тёмная тема кабинета. Нейтральные серые без чистого чёрного, чтобы не давить на глаза.
+ * Сигналы: оранжевый (--warn) — внимание, красный (--danger) — критично, зелёный (--ok) — норма.
+ * Публичное меню гостя использует собственную палитру (.pm) и этих токенов не касается.
+ */
+:root {
+  color-scheme: dark;
+  --canvas: #101216;
+  --surface: #171a20;
+  --surface-2: #1e222a;
+  --raised: #262b36;
+  --line: #2a2f3a;
+  --line-strong: #3a4150;
+  --fg: #e8eaef;
+  --muted: #9ba2b2;
+  --faint: #6d7586;
+  --primary: #6c5ce7;
+  --primary-hover: #7d6ff0;
+  --primary-soft: rgba(108, 92, 231, 0.18);
+  --warn: #f59e3a;
+  --warn-soft: rgba(245, 158, 58, 0.14);
+  --danger: #f06464;
+  --danger-soft: rgba(240, 100, 100, 0.14);
+  --ok: #3ecf8e;
+  --ok-soft: rgba(62, 207, 142, 0.14);
+
+  /* Прежние имена токенов для страниц, которые ещё на них ссылаются. */
+  --background: var(--canvas);
+  --foreground: var(--fg);
+  --border: var(--line);
+  --accent: var(--primary);
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-soft: var(--primary-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-border: var(--border);
+  --color-accent: var(--accent);
+
+  --font-sans:
+    Onest, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    "Noto Sans", sans-serif;
+}
+
+html {
+  background: var(--canvas);
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--primary-soft);
+  color: var(--fg);
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary-hover);
+  outline-offset: 2px;
+}
+
+input,
+select,
+textarea {
+  color-scheme: dark;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--faint);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
